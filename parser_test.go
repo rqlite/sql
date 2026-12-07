@@ -2536,6 +2536,19 @@ func TestParser_ParseStatement(t *testing.T) {
 			},
 		})
 
+		t.Run("SubqueryStarts", func(t *testing.T) {
+			for _, query := range []string{
+				`SELECT (VALUES(7))`,
+				`SELECT (WITH q AS (VALUES(7)) SELECT * FROM q)`,
+				`SELECT 2 IN (VALUES(1),(2))`,
+				`SELECT 2 IN (WITH q AS (VALUES(2)) SELECT * FROM q)`,
+				`SELECT * FROM (WITH q AS (VALUES(7)) SELECT * FROM q)`,
+			} {
+				stmt := ParseStatementOrFail(t, query)
+				AssertStatementStringer(t, ParseStatementOrFail(t, stmt.String()), stmt.String())
+			}
+		})
+
 		AssertParseStatement(t, `SELECT * FROM (SELECT *) AS tbl`, &sql.SelectStatement{
 			Select: pos(0),
 			Columns: []*sql.ResultColumn{

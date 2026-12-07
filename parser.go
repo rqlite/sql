@@ -2582,7 +2582,7 @@ func (p *Parser) parseParenSource() (_ *ParenSource, err error) {
 	var source ParenSource
 	source.Lparen, _, _ = p.scan()
 
-	if p.peek() == SELECT {
+	if p.startsSubquery() {
 		if source.X, err = p.parseSelectStatement(false, nil); err != nil {
 			return &source, err
 		}
@@ -2999,12 +2999,53 @@ func (p *Parser) parseBinaryExpr(prec1 int) (expr Expr, err error) {
 	}
 }
 
+// WITH may also be an identifier, for example in FROM (with AS w).
+func (p *Parser) startsSubquery() bool {
+	switch p.peek() {
+	case SELECT, VALUES:
+		return true
+	case WITH:
+		name, following := p.peekAhead(1), p.peekAhead(2)
+		if name == RECURSIVE {
+			return isNameToken(following) || following == STRING
+		}
+		return (isNameToken(name) || name == STRING) && (following == AS || following == LP)
+	default:
+		return false
+	}
+}
+
+// parseParenSelect finishes a scalar or IN subquery after its opening paren.
+func (p *Parser) parseParenSelect(lparen Pos) (*ParenExpr, error) {
+	if err := p.incDepth(lparen); err != nil {
+		return nil, err
+	}
+	defer p.decDepth()
+	stmt, err := p.parseSelectStatement(false, nil)
+	if err != nil {
+		return nil, err
+	}
+	if p.peek() != RP {
+		return nil, p.errorExpected(p.pos, p.tok, "right paren")
+	}
+	rparen, _, _ := p.scan()
+	return &ParenExpr{Lparen: lparen, X: SelectExpr{stmt}, Rparen: rparen}, nil
+}
+
 func (p *Parser) parseExprList() (_ *ExprList, err error) {
 	var list ExprList
 	if p.peek() != LP {
 		return &list, p.errorExpected(p.pos, p.tok, "left paren")
 	}
 	list.Lparen, _, _ = p.scan()
+	if p.startsSubquery() {
+		subquery, err := p.parseParenSelect(list.Lparen)
+		if err != nil {
+			return nil, err
+		}
+		list.Exprs, list.Rparen = []Expr{subquery.X}, subquery.Rparen
+		return &list, nil
+	}
 
 	for p.peek() != RP {
 		x, err := p.ParseExpr()
@@ -3474,6 +3515,9 @@ func (p *Parser) parseFrameSpec() (_ *FrameSpec, err error) {
 
 func (p *Parser) parseParenExpr() (Expr, error) {
 	lparen, _, _ := p.scan()
+	if p.startsSubquery() {
+		return p.parseParenSelect(lparen)
+	}
 
 	// Parse the first expression
 	x, err := p.ParseExpr()
