@@ -484,7 +484,7 @@ var bareTokens = [...]Token{
 	CURRENT_TIME, CURRENT_TIMESTAMP, DATABASE, DEFERRED, DESC, DETACH, DO,
 	EACH, END, EXCLUDE, EXCLUSIVE, EXPLAIN, FAIL, FILTER, FIRST, FOLLOWING,
 	FOR, FULL, GENERATED, GLOB, GROUPS, IF, IGNORE, IMMEDIATE, INDEXED,
-	INITIALLY, INNER, INSTEAD, KEY, LAST, LEFT, LIKE, MATCH, NATURAL, NO,
+	INITIALLY, INNER, INSTEAD, KEY, LAST, LEFT, LIKE, MATCH, MATERIALIZED, NATURAL, NO,
 	NULLS, OF, OFFSET, OTHERS, OUTER, OVER, PARTITION, PLAN, PRAGMA,
 	PRECEDING, QUERY, RAISE, RANGE, RECURSIVE, REGEXP, REINDEX, RELEASE,
 	RENAME, REPLACE, RESTRICT, RIGHT, ROLLBACK, ROW, ROWS, SAVEPOINT, STORED,
@@ -559,7 +559,7 @@ func isTypeNameToken(tok Token) bool {
 // isNameToken returns true if tok can be used as an object name: an
 // identifier, a fallback keyword, or ROWID.
 func isNameToken(tok Token) bool {
-	return isIdentToken(tok) || isBareToken(tok) || tok == ROWID
+	return isIdentToken(tok) || isBareToken(tok) || tok == ROWID || tok == TRUE || tok == FALSE
 }
 
 // isExprIdentToken returns true if tok can be used as an identifier in an expression.

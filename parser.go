@@ -21,6 +21,10 @@ type Parser struct {
 	lit   string // current literal value
 	full  bool   // buffer full
 	depth int    // expression & source nesting depth
+
+	identQuote rune
+	ahead      [2]parserToken
+	nAhead     int
 }
 
 // incDepth increments the nesting depth, returning an error at pos if the
@@ -453,7 +457,7 @@ func (p *Parser) parseCreateTableStatement(createPos, tempPos Pos) (_ *CreateTab
 func (p *Parser) parseColumnDefinitions() (_ []*ColumnDefinition, err error) {
 	var columns []*ColumnDefinition
 	for {
-		if tok := p.peek(); isIdentToken(tok) || isBareToken(tok) {
+		if tok := p.peek(); isNameToken(tok) {
 			col, err := p.parseColumnDefinition()
 			columns = append(columns, col)
 			if err != nil {
@@ -1595,10 +1599,18 @@ func (p *Parser) parseDropTriggerStatement(dropPos Pos) (_ *DropTriggerStatement
 	return &stmt, nil
 }
 
-// isAliasToken returns true if tok can begin an alias: an identifier or a
-// string literal, which SQLite accepts as an alias too.
-func isAliasToken(tok Token) bool {
-	return isIdentToken(tok) || tok == STRING
+// An implicit alias uses SQLite's narrower "ids" rule. Leave join and
+// index keywords for the source parser, and WINDOW for a named window.
+func (p *Parser) isImplicitAlias() bool {
+	switch tok := p.peek(); tok {
+	case NATURAL, LEFT, RIGHT, FULL, INNER, OUTER, CROSS, INDEXED:
+		return false
+	case WINDOW:
+		next := p.peekAhead(1)
+		return !(isNameToken(next) || next == STRING) || p.peekAhead(2) != AS
+	default:
+		return isNameToken(tok) || tok == STRING
+	}
 }
 
 // parseAlias parses an alias name, which may be a string literal.
@@ -1615,7 +1627,7 @@ func (p *Parser) parseIdent(desc string) (*Ident, error) {
 	switch tok {
 	case IDENT, QIDENT, BIDENT:
 		return &Ident{Name: lit, NamePos: pos, Quoted: tok == QIDENT || tok == BIDENT}, nil
-	case NULL, ROWID:
+	case NULL, ROWID, TRUE, FALSE:
 		return &Ident{Name: lit, NamePos: pos}, nil
 	default:
 		if isBareToken(tok) {
@@ -1640,10 +1652,10 @@ func (p *Parser) parseType() (_ *Type, err error) {
 		// SQLite keeps the token spellings in a multi-word declaration.
 		if !quoted {
 			words.WriteString(lit)
-		} else if tok == QIDENT && p.s.identQuote == '[' {
+		} else if tok == QIDENT && p.identQuote == '[' {
 			words.WriteString("[" + lit + "]")
 		} else {
-			quote := string(p.s.identQuote)
+			quote := string(p.identQuote)
 			if tok == STRING {
 				quote = "'"
 			}
@@ -1978,7 +1990,7 @@ func (p *Parser) parseUpdateStatement(inTrigger bool, withClause *WithClause) (_
 		}
 	}
 
-	if !isIdentToken(p.peek()) {
+	if !isNameToken(p.peek()) {
 		return nil, p.errorExpected(p.pos, p.tok, "table name")
 	}
 	ident, _ := p.parseIdent("table name")
@@ -2043,7 +2055,7 @@ func (p *Parser) parseDeleteStatement(inTrigger bool, withClause *WithClause) (_
 		return &stmt, p.errorExpected(p.pos, p.tok, "FROM")
 	}
 	stmt.From, _, _ = p.scan()
-	if !isIdentToken(p.peek()) {
+	if !isNameToken(p.peek()) {
 		return nil, p.errorExpected(p.pos, p.tok, "table name")
 	}
 	ident, _ := p.parseIdent("table name")
@@ -2284,7 +2296,7 @@ func (p *Parser) parseSelectStatement(compounded bool, withClause *WithClause) (
 
 			for {
 				var window Window
-				if window.Name, err = p.parseIdent("window name"); err != nil {
+				if window.Name, err = p.parseAlias("window name"); err != nil {
 					return &stmt, err
 				}
 
@@ -2407,11 +2419,11 @@ func (p *Parser) parseResultColumn() (_ *ResultColumn, err error) {
 	// Otherwise it can optionally be an identifier or string alias.
 	if p.peek() == AS {
 		col.As, _, _ = p.scan()
-		if !isAliasToken(p.peek()) {
+		if !isNameToken(p.peek()) && p.peek() != STRING {
 			return &col, p.errorExpected(p.pos, p.tok, "column alias")
 		}
 		col.Alias, _ = p.parseAlias("column alias")
-	} else if isAliasToken(p.peek()) {
+	} else if p.isImplicitAlias() {
 		col.Alias, _ = p.parseAlias("column alias")
 	}
 
@@ -2457,12 +2469,12 @@ func (p *Parser) parseUnarySource() (source Source, err error) {
 	}
 	defer p.decDepth()
 
-	switch p.peek() {
-	case LP:
+	switch tok := p.peek(); {
+	case tok == LP:
 		return p.parseParenSource()
-	case IDENT, QIDENT, BIDENT:
+	case isNameToken(tok):
 		return p.parseQualifiedTable(true, true, true)
-	case VALUES:
+	case tok == VALUES:
 		return p.parseSelectStatement(false, nil)
 	default:
 		return nil, p.errorExpected(p.pos, p.tok, "table name or left paren")
@@ -2585,11 +2597,11 @@ func (p *Parser) parseParenSource() (_ *ParenSource, err error) {
 	}
 	source.Rparen, _, _ = p.scan()
 
-	if p.peek() == AS || isIdentToken(p.peek()) {
+	if p.peek() == AS || p.isImplicitAlias() {
 		if p.peek() == AS {
 			source.As, _, _ = p.scan()
 		}
-		if source.Alias, err = p.parseIdent("table alias"); err != nil {
+		if source.Alias, err = p.parseAlias("table alias"); err != nil {
 			return &source, err
 		}
 	}
@@ -2598,7 +2610,7 @@ func (p *Parser) parseParenSource() (_ *ParenSource, err error) {
 }
 
 func (p *Parser) parseQualifiedTable(schemaOK, aliasOK, indexedOK bool) (_ Source, err error) {
-	if !isIdentToken(p.peek()) {
+	if !isNameToken(p.peek()) {
 		return nil, p.errorExpected(p.pos, p.tok, "table name")
 	}
 	ident, _ := p.parseIdent("table name")
@@ -2645,7 +2657,7 @@ func (p *Parser) parseQualifiedTableName(ident *Ident, schemaOK, aliasOK, indexe
 	}
 
 	// Parse optional table alias ("AS alias" or just "alias").
-	if tok := p.peek(); tok == AS || isAliasToken(tok) {
+	if tok := p.peek(); tok == AS || p.isImplicitAlias() {
 		if !aliasOK {
 			return &tbl, p.errorExpected(p.pos, p.tok, "unqualified table name")
 		}
@@ -2709,7 +2721,7 @@ func (p *Parser) parseQualifiedTableFunctionName(schema *Ident, dot Pos, name *I
 	tbl.Rparen, _, _ = p.scan()
 
 	// Parse optional table alias ("AS alias" or just "alias").
-	if tok := p.peek(); tok == AS || isAliasToken(tok) {
+	if tok := p.peek(); tok == AS || p.isImplicitAlias() {
 		if p.peek() == AS {
 			tbl.As, _, _ = p.scan()
 		}
@@ -3026,7 +3038,7 @@ func (p *Parser) parseInExpr() (Expr, error) {
 	}
 
 	// Otherwise, we should have a table name or table function
-	if !isIdentToken(p.peek()) {
+	if !isNameToken(p.peek()) {
 		return nil, p.errorExpected(p.pos, p.tok, "left paren or table name")
 	}
 
@@ -3163,14 +3175,14 @@ func (p *Parser) parseCall(name *Ident) (_ *Call, err error) {
 	expr.Rparen, _, _ = p.scan()
 
 	// Parse optional filter clause.
-	if p.peek() == FILTER {
+	if p.peek() == FILTER && p.peekAhead(1) == LP {
 		if expr.Filter, err = p.parseFilterClause(); err != nil {
 			return &expr, err
 		}
 	}
 
 	// Parse optional over clause.
-	if p.peek() == OVER {
+	if p.peek() == OVER && (p.peekAhead(1) == LP || isNameToken(p.peekAhead(1)) || p.peekAhead(1) == STRING) {
 		if expr.Over, err = p.parseOverClause(); err != nil {
 			return &expr, err
 		}
@@ -3214,10 +3226,9 @@ func (p *Parser) parseOverClause() (_ *OverClause, err error) {
 	clause.Over, _, _ = p.scan()
 
 	// If specifying a window name, read it and exit.
-	if isIdentToken(p.peek()) {
-		pos, tok, lit := p.scan()
-		clause.Name = &Ident{Name: lit, NamePos: pos, Quoted: tok == QIDENT || tok == BIDENT}
-		return &clause, nil
+	if isNameToken(p.peek()) || p.peek() == STRING {
+		clause.Name, err = p.parseAlias("window name")
+		return &clause, err
 	}
 
 	if clause.Definition, err = p.parseWindowDefinition(); err != nil {
@@ -3236,9 +3247,15 @@ func (p *Parser) parseWindowDefinition() (_ *WindowDefinition, err error) {
 	def.Lparen, _, _ = p.scan()
 
 	// Read base window name.
-	if isIdentToken(p.peek()) {
-		pos, tok, lit := p.scan()
-		def.Base = &Ident{Name: lit, NamePos: pos, Quoted: tok == QIDENT || tok == BIDENT}
+	switch tok := p.peek(); tok {
+	case PARTITION, RANGE, ROWS, GROUPS:
+		// These keywords introduce clauses in a window definition.
+	default:
+		if isNameToken(tok) || tok == STRING {
+			if def.Base, err = p.parseAlias("window name"); err != nil {
+				return &def, err
+			}
+		}
 	}
 
 	// Parse "PARTITION BY expr, expr..."
@@ -3790,7 +3807,7 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		// Otherwise parse "RENAME [COLUMN] column-name TO new-column-name".
 		if p.peek() == COLUMN {
 			stmt.RenameColumn, _, _ = p.scan()
-		} else if !isIdentToken(p.peek()) {
+		} else if !isNameToken(p.peek()) {
 			return &stmt, p.errorExpected(p.pos, p.tok, "COLUMN keyword or column name")
 		}
 		if stmt.ColumnName, err = p.parseIdent("column name"); err != nil {
@@ -3809,7 +3826,7 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		stmt.Add, _, _ = p.scan()
 		if p.peek() == COLUMN {
 			stmt.AddColumn, _, _ = p.scan()
-		} else if !isIdentToken(p.peek()) {
+		} else if !isNameToken(p.peek()) {
 			return &stmt, p.errorExpected(p.pos, p.tok, "COLUMN keyword or column name")
 		}
 		if stmt.ColumnDef, err = p.parseColumnDefinition(); err != nil {
@@ -3820,7 +3837,7 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		stmt.Drop, _, _ = p.scan()
 		if p.peek() == COLUMN {
 			stmt.DropColumn, _, _ = p.scan()
-		} else if !isIdentToken(p.peek()) {
+		} else if !isNameToken(p.peek()) {
 			return &stmt, p.errorExpected(p.pos, p.tok, "COLUMN keyword or column name")
 		}
 		if stmt.DropColumnName, err = p.parseIdent("column name"); err != nil {
@@ -3912,7 +3929,7 @@ func (p *Parser) parseAnalyzeStatement() (_ *AnalyzeStatement, err error) {
 	var stmt AnalyzeStatement
 	stmt.Analyze, _, _ = p.scan()
 
-	if isIdentToken(p.peek()) {
+	if isNameToken(p.peek()) {
 		if stmt.Schema, stmt.Dot, stmt.Name, err = p.parseSchemaQualifiedIdent("table or index name"); err != nil {
 			return nil, err
 		}
@@ -3927,7 +3944,7 @@ func (p *Parser) parseReindexStatement() (_ *ReindexStatement, err error) {
 	stmt.Reindex, _, _ = p.scan()
 
 	// handle case with index, table or collation name
-	if isIdentToken(p.peek()) {
+	if isNameToken(p.peek()) {
 		ident, err := p.parseIdent("table or index name")
 		if err != nil {
 			return &stmt, err
@@ -3950,13 +3967,41 @@ func (p *Parser) scan() (Pos, Token, string) {
 		return p.pos, p.tok, p.lit
 	}
 
-	// Continue scanning until we find a non-comment token.
+	var token parserToken
+	if p.nAhead == 0 {
+		token = p.readToken()
+	} else {
+		token = p.ahead[0]
+		p.ahead[0] = p.ahead[1]
+		p.nAhead--
+	}
+	p.pos, p.tok, p.lit, p.identQuote = token.pos, token.tok, token.lit, token.identQuote
+	return p.pos, p.tok, p.lit
+}
+
+type parserToken struct {
+	pos        Pos
+	tok        Token
+	lit        string
+	identQuote rune
+}
+
+func (p *Parser) readToken() parserToken {
 	for {
 		if pos, tok, lit := p.s.Scan(); tok != COMMENT {
-			p.pos, p.tok, p.lit = pos, tok, lit
-			return p.pos, p.tok, p.lit
+			return parserToken{pos, tok, lit, p.s.identQuote}
 		}
 	}
+}
+
+// peekAhead returns the first or second non-comment token after peek().
+func (p *Parser) peekAhead(n int) Token {
+	p.peek()
+	for p.nAhead < n {
+		p.ahead[p.nAhead] = p.readToken()
+		p.nAhead++
+	}
+	return p.ahead[n-1].tok
 }
 
 // scanBinaryOp performs a scan but combines multi-word operations into a single token.

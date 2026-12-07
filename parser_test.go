@@ -6211,11 +6211,9 @@ func TestParser_ParseExpr(t *testing.T) {
 		AssertParseExprError(t, `sum(`, `1:4: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum(*`, `1:5: expected right paren, found 'EOF'`)
 		AssertParseExprError(t, `sum(foo foo`, `1:9: expected comma or right paren, found foo`)
-		AssertParseExprError(t, `sum() filter`, `1:12: expected left paren, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (`, `1:14: expected WHERE, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (where`, `1:19: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (where true`, `1:24: expected right paren, found 'EOF'`)
-		AssertParseExprError(t, `sum() over`, `1:10: expected left paren, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition`, `1:21: expected BY, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition by`, `1:24: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition by foo foo`, `1:30: expected right paren, found foo`)
@@ -6818,6 +6816,16 @@ func TestParser_RowidAndKeywordColumns(t *testing.T) {
 		`INSERT INTO t (rowid, x) VALUES (1, 2)`,
 		`UPDATE t SET rowid = 1`,
 		`SELECT t.rowid, t.key FROM t`,
+		`SELECT * FROM temp.sqlite_schema`,
+		`CREATE TABLE materialized (rowid INTEGER)`,
+		`UPDATE key SET x=1`,
+		`DELETE FROM key`,
+		`ANALYZE key`,
+		`REINDEX key`,
+		`SELECT 1 AS key, 2 rowid`,
+		`SELECT sum(x) filter FROM key window`,
+		`SELECT count(*) over`,
+		`SELECT sum(x) OVER key FROM key WINDOW key AS ()`,
 	} {
 		stmt, err := sql.NewParser(strings.NewReader(s)).ParseStatement()
 		if err != nil {
