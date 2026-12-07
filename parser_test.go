@@ -2288,6 +2288,23 @@ func TestParser_ParseStatement(t *testing.T) {
 			},
 		})
 
+		t.Run("NullTestPrecedence", func(t *testing.T) {
+			for _, tt := range []struct {
+				query string
+				root  sql.Token
+			}{
+				{`SELECT 1 ISNULL + 2`, sql.PLUS},
+				{`SELECT 0 IS NOT NULL + 1`, sql.ISNOT},
+				{`SELECT 0 IS NULL + 1`, sql.IS},
+			} {
+				stmt := ParseStatementOrFail(t, tt.query).(*sql.SelectStatement)
+				if expr, ok := stmt.Columns[0].Expr.(*sql.BinaryExpr); !ok || expr.Op != tt.root {
+					t.Errorf("%s: expected root operator %s, got %#v", tt.query, tt.root, stmt.Columns[0].Expr)
+				}
+				AssertStatementStringer(t, stmt, tt.query)
+			}
+		})
+
 		AssertParseStatement(t, `SELECT 1 NOT NULL`, &sql.SelectStatement{
 			Select: pos(0),
 			Columns: []*sql.ResultColumn{

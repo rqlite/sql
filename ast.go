@@ -2318,7 +2318,7 @@ func (expr *Null) String() string {
 
 	buf.WriteString(expr.X.String())
 	if expr.Op == ISNULL {
-		buf.WriteString(" IS NULL")
+		buf.WriteString(" ISNULL")
 	} else {
 		buf.WriteString(" NOT NULL")
 	}

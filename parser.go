@@ -2961,6 +2961,16 @@ func (p *Parser) parseBinaryExpr(prec1 int) (expr Expr, err error) {
 			if err != nil {
 				return nil, err
 			}
+			// Keep the existing Null node for a simple IS [NOT] NULL, after
+			// giving tighter operators on its right a chance to bind.
+			if _, ok := y.(*NullLit); ok && (op == IS || op == ISNOT) {
+				nullOp := ISNULL
+				if op == ISNOT {
+					nullOp = NOTNULL
+				}
+				x = &Null{X: x, OpPos: pos, Op: nullOp}
+				continue
+			}
 			bin := &BinaryExpr{X: x, OpPos: pos, Op: op, Y: y}
 
 			// LIKE-family operators may be followed by an optional ESCAPE
@@ -3956,11 +3966,7 @@ func (p *Parser) scanBinaryOp() (Pos, Token, error) {
 	case IS:
 		if p.peek() == NOT {
 			p.scan()
-			switch p.peek() {
-			case NULL: // IS NOT NULL
-				p.scan()
-				return pos, NOTNULL, nil
-			case DISTINCT: // IS NOT DISTINCT FROM
+			if p.peek() == DISTINCT { // IS NOT DISTINCT FROM
 				p.scan()
 				if p.peek() != FROM {
 					return pos, tok, p.errorExpected(p.pos, p.tok, "FROM")
@@ -3970,11 +3976,7 @@ func (p *Parser) scanBinaryOp() (Pos, Token, error) {
 			}
 			return pos, ISNOT, nil
 		}
-		switch p.peek() {
-		case NULL: // IS NULL
-			p.scan()
-			return pos, ISNULL, nil
-		case DISTINCT: // IS DISTINCT FROM
+		if p.peek() == DISTINCT { // IS DISTINCT FROM
 			p.scan()
 			if p.peek() != FROM {
 				return pos, tok, p.errorExpected(p.pos, p.tok, "FROM")
