@@ -1007,6 +1007,11 @@ func (p *Parser) parseForeignKeyConstraint(constraintPos Pos, name *Ident, isTab
 		cons.Args = append(cons.Args, &arg)
 	}
 
+	// At column scope, NOT NULL begins the next constraint.
+	if !isTable && p.peek() == NOT && p.peekAhead(1) == NULL {
+		return &cons, nil
+	}
+
 	// Parse deferrable subclause.
 	if p.peek() == NOT || p.peek() == DEFERRABLE {
 		if p.peek() == NOT {

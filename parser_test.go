@@ -1394,6 +1394,8 @@ func TestParser_ParseStatement(t *testing.T) {
 					}
 				})
 				t.Run("Deferrable", func(t *testing.T) {
+					AssertStatementStringer(t, ParseStatementOrFail(t, `CREATE TABLE child(x REFERENCES parent(id) NOT NULL)`),
+						`CREATE TABLE "child" ("x" REFERENCES "parent" ("id") NOT NULL)`)
 					stmt := ParseStatementOrFail(t, `CREATE TABLE tbl (col1 TEXT REFERENCES foo (col2) DEFERRABLE)`).(*sql.CreateTableStatement)
 					if diff := deepEqual(stmt.Columns[0].Constraints[0], &sql.ForeignKeyConstraint{
 						References:    pos(28),
