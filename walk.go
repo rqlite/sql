@@ -893,6 +893,13 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		} else {
 			nn.Args = exprs
 		}
+		for i, term := range nn.OrderingTerms {
+			rn, err := walk(v, term)
+			if err != nil {
+				return nil, err
+			}
+			nn.OrderingTerms[i] = rn.(*OrderingTerm)
+		}
 		if nn.Filter != nil {
 			if rn, err := walk(v, nn.Filter); err != nil {
 				return nil, err

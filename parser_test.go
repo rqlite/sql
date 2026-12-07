@@ -5966,6 +5966,13 @@ func TestParser_ParseExpr(t *testing.T) {
 			},
 			Rparen: pos(23),
 		})
+		t.Run("AggregateOrderBy", func(t *testing.T) {
+			const query = `SELECT group_concat(x, ',' ORDER BY y DESC NULLS LAST, x) FILTER (WHERE x > 0) FROM t`
+			stmt := ParseStatementOrFail(t, query)
+			AssertStatementStringer(t, stmt, `SELECT group_concat("x", ',' ORDER BY "y" DESC NULLS LAST, "x") FILTER (WHERE "x" > 0) FROM "t"`)
+			assertWalkVisits(t, query, "y")
+		})
+
 		AssertParseExpr(t, `sum() filter (where true)`, &sql.Call{
 			Name:   &sql.Ident{NamePos: pos(0), Name: "sum"},
 			Lparen: pos(3),

@@ -2084,17 +2084,8 @@ func (p *Parser) parseDeleteStatement(inTrigger bool, withClause *WithClause) (_
 			}
 			stmt.OrderBy, _, _ = p.scan()
 
-			for {
-				term, err := p.parseOrderingTerm()
-				if err != nil {
-					return &stmt, err
-				}
-				stmt.OrderingTerms = append(stmt.OrderingTerms, term)
-
-				if p.peek() != COMMA {
-					break
-				}
-				p.scan()
+			if stmt.OrderingTerms, err = p.parseOrderingTerms(); err != nil {
+				return &stmt, err
 			}
 		}
 
@@ -2357,17 +2348,8 @@ func (p *Parser) parseSelectStatement(compounded bool, withClause *WithClause) (
 		}
 		stmt.OrderBy, _, _ = p.scan()
 
-		for {
-			term, err := p.parseOrderingTerm()
-			if err != nil {
-				return &stmt, err
-			}
-			stmt.OrderingTerms = append(stmt.OrderingTerms, term)
-
-			if p.peek() != COMMA {
-				break
-			}
-			p.scan()
+		if stmt.OrderingTerms, err = p.parseOrderingTerms(); err != nil {
+			return &stmt, err
 		}
 	}
 
@@ -2856,7 +2838,7 @@ func (p *Parser) parseOperand() (expr Expr, err error) {
 		if p.peek() == DOT {
 			return p.parseQualifiedRef(ident)
 		} else if p.peek() == LP {
-			return p.parseCall(ident)
+			return p.parseCall(ident, true)
 		}
 		return ident, nil
 	case tok == STRING:
@@ -3092,7 +3074,7 @@ func (p *Parser) parseInExpr() (Expr, error) {
 	// Check if it's a table function (has left paren after name)
 	if p.peek() == LP {
 		// Parse as table-valued function using Call
-		return p.parseCall(ident)
+		return p.parseCall(ident, false)
 	}
 
 	// Check if there's a schema qualifier (dot)
@@ -3126,7 +3108,7 @@ func (p *Parser) parseInExpr() (Expr, error) {
 // SQLite allows a schema-qualified table-valued function as the right hand
 // side of IN but not as an ordinary function call, so this is only used there.
 func (p *Parser) parseSchemaQualifiedCall(schema *Ident, dot Pos, name *Ident) (*Call, error) {
-	call, err := p.parseCall(name)
+	call, err := p.parseCall(name, false)
 	if err != nil {
 		return call, err
 	}
@@ -3174,7 +3156,7 @@ func (p *Parser) parseQualifiedRef(table *Ident) (_ *QualifiedRef, err error) {
 	return &expr, nil
 }
 
-func (p *Parser) parseCall(name *Ident) (_ *Call, err error) {
+func (p *Parser) parseCall(name *Ident, allowOrderBy bool) (_ *Call, err error) {
 	assert(p.peek() == LP)
 
 	var expr Call
@@ -3191,7 +3173,7 @@ func (p *Parser) parseCall(name *Ident) (_ *Call, err error) {
 		case ALL:
 			expr.All, _, _ = p.scan()
 		}
-		for p.peek() != RP {
+		for p.peek() != RP && p.peek() != ORDER {
 			arg, err := p.ParseExpr()
 			if err != nil {
 				return &expr, err
@@ -3201,11 +3183,21 @@ func (p *Parser) parseCall(name *Ident) (_ *Call, err error) {
 			if tok := p.peek(); tok == COMMA {
 				p.scan()
 				// A trailing comma is not allowed; another argument must follow.
-				if p.peek() == RP {
+				if p.peek() == RP || p.peek() == ORDER {
 					return &expr, p.errorExpected(p.pos, p.tok, "expression")
 				}
-			} else if tok != RP {
+			} else if tok != RP && tok != ORDER {
 				return &expr, p.errorExpected(p.pos, p.tok, "comma or right paren")
+			}
+		}
+		if allowOrderBy && p.peek() == ORDER {
+			expr.Order, _, _ = p.scan()
+			if p.peek() != BY {
+				return &expr, p.errorExpected(p.pos, p.tok, "BY")
+			}
+			expr.OrderBy, _, _ = p.scan()
+			if expr.OrderingTerms, err = p.parseOrderingTerms(); err != nil {
+				return &expr, err
 			}
 		}
 	}
@@ -3329,17 +3321,8 @@ func (p *Parser) parseWindowDefinition() (_ *WindowDefinition, err error) {
 		}
 		def.OrderBy, _, _ = p.scan()
 
-		for {
-			term, err := p.parseOrderingTerm()
-			if err != nil {
-				return &def, err
-			}
-			def.OrderingTerms = append(def.OrderingTerms, term)
-
-			if p.peek() != COMMA {
-				break
-			}
-			p.scan()
+		if def.OrderingTerms, err = p.parseOrderingTerms(); err != nil {
+			return &def, err
 		}
 	}
 
@@ -3357,6 +3340,21 @@ func (p *Parser) parseWindowDefinition() (_ *WindowDefinition, err error) {
 	def.Rparen, _, _ = p.scan()
 
 	return &def, nil
+}
+
+func (p *Parser) parseOrderingTerms() ([]*OrderingTerm, error) {
+	var terms []*OrderingTerm
+	for {
+		term, err := p.parseOrderingTerm()
+		if err != nil {
+			return terms, err
+		}
+		terms = append(terms, term)
+		if p.peek() != COMMA {
+			return terms, nil
+		}
+		p.scan()
+	}
 }
 
 func (p *Parser) parseOrderingTerm() (_ *OrderingTerm, err error) {

@@ -2423,17 +2423,20 @@ func (r *QualifiedRef) String() string {
 }
 
 type Call struct {
-	Schema   *Ident        // schema name (optional; only valid for a table-valued function in IN)
-	Dot      Pos           // position of DOT token (optional)
-	Name     *Ident        // function name
-	Lparen   Pos           // position of left paren
-	Star     Pos           // position of *
-	Distinct Pos           // position of DISTINCT keyword
-	All      Pos           // position of ALL keyword
-	Args     []Expr        // argument list
-	Rparen   Pos           // position of right paren
-	Filter   *FilterClause // filter clause
-	Over     *OverClause   // over clause
+	Schema        *Ident          // schema name (optional; only valid for a table-valued function in IN)
+	Dot           Pos             // position of DOT token (optional)
+	Name          *Ident          // function name
+	Lparen        Pos             // position of left paren
+	Star          Pos             // position of *
+	Distinct      Pos             // position of DISTINCT keyword
+	All           Pos             // position of ALL keyword
+	Args          []Expr          // argument list
+	Order         Pos             // position of aggregate ORDER keyword
+	OrderBy       Pos             // position of BY keyword
+	OrderingTerms []*OrderingTerm // aggregate input ordering
+	Rparen        Pos             // position of right paren
+	Filter        *FilterClause   // filter clause
+	Over          *OverClause     // over clause
 }
 
 // Clone returns a deep copy of c.
@@ -2445,6 +2448,7 @@ func (c *Call) Clone() *Call {
 	other.Schema = c.Schema.Clone()
 	other.Name = c.Name.Clone()
 	other.Args = cloneExprs(c.Args)
+	other.OrderingTerms = cloneOrderingTerms(c.OrderingTerms)
 	other.Filter = c.Filter.Clone()
 	other.Over = c.Over.Clone()
 	return &other
@@ -2482,6 +2486,18 @@ func (c *Call) String() string {
 				buf.WriteString(", ")
 			}
 			buf.WriteString(arg.String())
+		}
+		if len(c.OrderingTerms) > 0 {
+			if len(c.Args) > 0 || c.Distinct.IsValid() || c.All.IsValid() {
+				buf.WriteByte(' ')
+			}
+			buf.WriteString("ORDER BY ")
+			for i, term := range c.OrderingTerms {
+				if i > 0 {
+					buf.WriteString(", ")
+				}
+				buf.WriteString(term.String())
+			}
 		}
 	}
 	buf.WriteString(")")
