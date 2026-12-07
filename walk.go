@@ -200,6 +200,25 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		}
 
 	case *AlterTableStatement:
+		if ri, err := walkIdent(v, nn.DropConstraintName); err != nil {
+			return nil, err
+		} else {
+			nn.DropConstraintName = ri
+		}
+		if nn.AddCheck != nil {
+			rn, err := walk(v, nn.AddCheck)
+			if err != nil {
+				return nil, err
+			}
+			nn.AddCheck = rn.(*CheckConstraint)
+		}
+		if nn.AlterNotNull != nil {
+			rn, err := walk(v, nn.AlterNotNull)
+			if err != nil {
+				return nil, err
+			}
+			nn.AlterNotNull = rn.(*NotNullConstraint)
+		}
 		if ri, err := walkIdent(v, nn.DropColumnName); err != nil {
 			return nil, err
 		} else {

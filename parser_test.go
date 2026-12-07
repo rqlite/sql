@@ -4949,6 +4949,26 @@ func TestParser_ParseStatement(t *testing.T) {
 	})
 
 	t.Run("AlterTable", func(t *testing.T) {
+		for _, tt := range []struct{ input, want string }{
+			{`ALTER TABLE t ALTER COLUMN x SET NOT NULL ON CONFLICT FAIL`, `ALTER TABLE "t" ALTER COLUMN "x" SET NOT NULL ON CONFLICT FAIL`},
+			{`ALTER TABLE t ALTER x DROP NOT NULL`, `ALTER TABLE "t" ALTER COLUMN "x" DROP NOT NULL`},
+			{`ALTER TABLE t ADD CHECK(x > 0)`, `ALTER TABLE "t" ADD CHECK ("x" > 0)`},
+			{`ALTER TABLE t ADD CONSTRAINT ck CHECK(x > 0) ON CONFLICT FAIL`, `ALTER TABLE "t" ADD CONSTRAINT "ck" CHECK ("x" > 0) ON CONFLICT FAIL`},
+			{`ALTER TABLE t DROP CONSTRAINT ck`, `ALTER TABLE "t" DROP CONSTRAINT "ck"`},
+		} {
+			stmt := ParseStatementOrFail(t, tt.input)
+			AssertStatementStringer(t, sql.CloneStatement(stmt), tt.want)
+		}
+		assertWalkVisits(t, `ALTER TABLE t ADD CONSTRAINT ck CHECK(x > 0)`, "ck", "x")
+		for _, query := range []string{
+			`ALTER TABLE t ALTER x DROP NOT NULL ON CONFLICT FAIL`,
+			`ALTER TABLE t ADD CONSTRAINT ck UNIQUE(x)`,
+			`ALTER TABLE t DROP CONSTRAINT NULL`,
+		} {
+			if _, err := sql.NewParser(strings.NewReader(query)).ParseStatement(); err == nil {
+				t.Errorf("expected syntax error for %s", query)
+			}
+		}
 		AssertParseStatement(t, `ALTER TABLE tbl RENAME TO new_tbl`, &sql.AlterTableStatement{
 			Alter:    pos(0),
 			Table:    pos(6),
@@ -5018,7 +5038,7 @@ func TestParser_ParseStatement(t *testing.T) {
 
 		AssertParseStatementError(t, `ALTER`, `1:5: expected TABLE, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE`, `1:11: expected table name, found 'EOF'`)
-		AssertParseStatementError(t, `ALTER TABLE tbl`, `1:15: expected ADD, RENAME or DROP, found 'EOF'`)
+		AssertParseStatementError(t, `ALTER TABLE tbl`, `1:15: expected ADD, ALTER, RENAME or DROP, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME`, `1:22: expected COLUMN keyword or column name, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME TO`, `1:25: expected new table name, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME COLUMN`, `1:29: expected column name, found 'EOF'`)

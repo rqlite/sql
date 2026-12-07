@@ -578,7 +578,7 @@ func (p *Parser) parseConstraint(isTable bool) (_ Constraint, err error) {
 	case PRIMARY:
 		return p.parsePrimaryKeyConstraint(constraintPos, name, isTable)
 	case NOT:
-		return p.parseNotNullConstraint(constraintPos, name)
+		return p.parseNotNullConstraint(constraintPos, name, true)
 	case UNIQUE:
 		return p.parseUniqueConstraint(constraintPos, name, isTable)
 	case CHECK:
@@ -690,7 +690,7 @@ func (p *Parser) parseConflictClause() (_ *ConflictClause, err error) {
 	return &clause, nil
 }
 
-func (p *Parser) parseNotNullConstraint(constraintPos Pos, name *Ident) (_ *NotNullConstraint, err error) {
+func (p *Parser) parseNotNullConstraint(constraintPos Pos, name *Ident, allowConflict bool) (_ *NotNullConstraint, err error) {
 	assert(p.peek() == NOT)
 
 	var cons NotNullConstraint
@@ -703,7 +703,7 @@ func (p *Parser) parseNotNullConstraint(constraintPos Pos, name *Ident) (_ *NotN
 	}
 	cons.Null, _, _ = p.scan()
 
-	if p.peek() == ON {
+	if allowConflict && p.peek() == ON {
 		if cons.Conflict, err = p.parseConflictClause(); err != nil {
 			return &cons, err
 		}
@@ -1618,11 +1618,14 @@ func (p *Parser) isImplicitAlias() bool {
 	}
 }
 
-// parseAlias parses an alias name, which may be a string literal.
-func (p *Parser) parseAlias(desc string) (*Ident, error) {
+// parseName parses an object name or alias, including a single-quoted name.
+func (p *Parser) parseName(desc string) (*Ident, error) {
 	if p.peek() == STRING {
 		pos, _, lit := p.scan()
 		return &Ident{Name: lit, NamePos: pos, Quoted: true}, nil
+	}
+	if !isNameToken(p.peek()) {
+		return nil, p.errorExpected(p.pos, p.tok, desc)
 	}
 	return p.parseIdent(desc)
 }
@@ -2292,7 +2295,7 @@ func (p *Parser) parseSelectStatement(compounded bool, withClause *WithClause) (
 
 			for {
 				var window Window
-				if window.Name, err = p.parseAlias("window name"); err != nil {
+				if window.Name, err = p.parseName("window name"); err != nil {
 					return &stmt, err
 				}
 
@@ -2406,12 +2409,11 @@ func (p *Parser) parseResultColumn() (_ *ResultColumn, err error) {
 	// Otherwise it can optionally be an identifier or string alias.
 	if p.peek() == AS {
 		col.As, _, _ = p.scan()
-		if !isNameToken(p.peek()) && p.peek() != STRING {
-			return &col, p.errorExpected(p.pos, p.tok, "column alias")
+		if col.Alias, err = p.parseName("column alias"); err != nil {
+			return &col, err
 		}
-		col.Alias, _ = p.parseAlias("column alias")
 	} else if p.isImplicitAlias() {
-		col.Alias, _ = p.parseAlias("column alias")
+		col.Alias, _ = p.parseName("column alias")
 	}
 
 	return &col, nil
@@ -2588,7 +2590,7 @@ func (p *Parser) parseParenSource() (_ *ParenSource, err error) {
 		if p.peek() == AS {
 			source.As, _, _ = p.scan()
 		}
-		if source.Alias, err = p.parseAlias("table alias"); err != nil {
+		if source.Alias, err = p.parseName("table alias"); err != nil {
 			return &source, err
 		}
 	}
@@ -2651,7 +2653,7 @@ func (p *Parser) parseQualifiedTableName(ident *Ident, schemaOK, aliasOK, indexe
 		if p.peek() == AS {
 			tbl.As, _, _ = p.scan()
 		}
-		if tbl.Alias, err = p.parseAlias("table alias"); err != nil {
+		if tbl.Alias, err = p.parseName("table alias"); err != nil {
 			return &tbl, err
 		}
 	}
@@ -2712,7 +2714,7 @@ func (p *Parser) parseQualifiedTableFunctionName(schema *Ident, dot Pos, name *I
 		if p.peek() == AS {
 			tbl.As, _, _ = p.scan()
 		}
-		if tbl.Alias, err = p.parseAlias("table function alias"); err != nil {
+		if tbl.Alias, err = p.parseName("table function alias"); err != nil {
 			return &tbl, err
 		}
 	}
@@ -3265,7 +3267,7 @@ func (p *Parser) parseOverClause() (_ *OverClause, err error) {
 
 	// If specifying a window name, read it and exit.
 	if isNameToken(p.peek()) || p.peek() == STRING {
-		clause.Name, err = p.parseAlias("window name")
+		clause.Name, err = p.parseName("window name")
 		return &clause, err
 	}
 
@@ -3290,7 +3292,7 @@ func (p *Parser) parseWindowDefinition() (_ *WindowDefinition, err error) {
 		// These keywords introduce clauses in a window definition.
 	default:
 		if isNameToken(tok) || tok == STRING {
-			if def.Base, err = p.parseAlias("window name"); err != nil {
+			if def.Base, err = p.parseName("window name"); err != nil {
 				return &def, err
 			}
 		}
@@ -3869,8 +3871,33 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		}
 
 		return &stmt, nil
+	case ALTER:
+		stmt.AlterKeyword, _, _ = p.scan()
+		if p.peek() == COLUMN {
+			stmt.AlterColumn, _, _ = p.scan()
+		}
+		if stmt.ColumnName, err = p.parseName("column name"); err != nil {
+			return &stmt, err
+		}
+		switch p.peek() {
+		case SET:
+			stmt.Set, _, _ = p.scan()
+		case DROP:
+			stmt.Drop, _, _ = p.scan()
+		default:
+			return &stmt, p.errorExpected(p.pos, p.tok, "SET or DROP")
+		}
+		if p.peek() != NOT {
+			return &stmt, p.errorExpected(p.pos, p.tok, "NOT NULL")
+		}
+		stmt.AlterNotNull, err = p.parseNotNullConstraint(Pos{}, nil, stmt.Set.IsValid())
+		return &stmt, err
 	case ADD:
 		stmt.Add, _, _ = p.scan()
+		if p.peek() == CHECK || p.peek() == CONSTRAINT {
+			stmt.AddCheck, err = p.parseAlterAddCheck()
+			return &stmt, err
+		}
 		if p.peek() == COLUMN {
 			stmt.AddColumn, _, _ = p.scan()
 		} else if !isNameToken(p.peek()) {
@@ -3882,6 +3909,11 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		return &stmt, nil
 	case DROP:
 		stmt.Drop, _, _ = p.scan()
+		if p.peek() == CONSTRAINT {
+			stmt.DropConstraint, _, _ = p.scan()
+			stmt.DropConstraintName, err = p.parseName("constraint name")
+			return &stmt, err
+		}
 		if p.peek() == COLUMN {
 			stmt.DropColumn, _, _ = p.scan()
 		} else if !isNameToken(p.peek()) {
@@ -3892,8 +3924,28 @@ func (p *Parser) parseAlterTableStatement() (_ *AlterTableStatement, err error) 
 		}
 		return &stmt, nil
 	default:
-		return &stmt, p.errorExpected(p.pos, p.tok, "ADD, RENAME or DROP")
+		return &stmt, p.errorExpected(p.pos, p.tok, "ADD, ALTER, RENAME or DROP")
 	}
+}
+
+func (p *Parser) parseAlterAddCheck() (*CheckConstraint, error) {
+	var constraint Pos
+	var name *Ident
+	var err error
+	if p.peek() == CONSTRAINT {
+		constraint, _, _ = p.scan()
+		if name, err = p.parseName("constraint name"); err != nil {
+			return nil, err
+		}
+	}
+	if p.peek() != CHECK {
+		return nil, p.errorExpected(p.pos, p.tok, "CHECK")
+	}
+	check, err := p.parseCheckConstraint(constraint, name)
+	if err == nil && p.peek() == ON {
+		check.Conflict, err = p.parseConflictClause()
+	}
+	return check, err
 }
 
 func (p *Parser) parsePragmaStatement() (_ *PragmaStatement, err error) {

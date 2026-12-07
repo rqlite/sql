@@ -1147,12 +1147,13 @@ func (c *ConflictClause) String() string {
 }
 
 type CheckConstraint struct {
-	Constraint Pos    // position of CONSTRAINT keyword
-	Name       *Ident // constraint name
-	Check      Pos    // position of UNIQUE keyword
-	Lparen     Pos    // position of left paren
-	Expr       Expr   // check expression
-	Rparen     Pos    // position of right paren
+	Constraint Pos             // position of CONSTRAINT keyword
+	Name       *Ident          // constraint name
+	Check      Pos             // position of CHECK keyword
+	Lparen     Pos             // position of left paren
+	Expr       Expr            // check expression
+	Rparen     Pos             // position of right paren
+	Conflict   *ConflictClause // optional ON CONFLICT clause
 }
 
 // Clone returns a deep copy of c.
@@ -1163,6 +1164,7 @@ func (c *CheckConstraint) Clone() *CheckConstraint {
 	other := *c
 	other.Name = c.Name.Clone()
 	other.Expr = CloneExpr(c.Expr)
+	other.Conflict = c.Conflict.Clone()
 	return &other
 }
 
@@ -1178,6 +1180,9 @@ func (c *CheckConstraint) String() string {
 	buf.WriteString("CHECK (")
 	buf.WriteString(c.Expr.String())
 	buf.WriteString(")")
+	if c.Conflict != nil {
+		fmt.Fprintf(&buf, " %s", c.Conflict)
+	}
 	return buf.String()
 }
 
@@ -1685,6 +1690,14 @@ type AlterTableStatement struct {
 	Drop           Pos    // position of DROP keyword
 	DropColumn     Pos    // position of COLUMN keyword after DROP
 	DropColumnName *Ident // column name to drop
+
+	AlterKeyword       Pos                // second ALTER keyword in ALTER [COLUMN]
+	AlterColumn        Pos                // optional COLUMN keyword after ALTER
+	Set                Pos                // SET in ALTER [COLUMN] ... SET NOT NULL
+	AlterNotNull       *NotNullConstraint // constraint to set or drop on ColumnName
+	AddCheck           *CheckConstraint   // table constraint to add
+	DropConstraint     Pos                // CONSTRAINT keyword after DROP
+	DropConstraintName *Ident             // constraint name to drop
 }
 
 // Clone returns a deep copy of s.
@@ -1700,6 +1713,9 @@ func (s *AlterTableStatement) Clone() *AlterTableStatement {
 	other.NewColumnName = s.NewColumnName.Clone()
 	other.ColumnDef = s.ColumnDef.Clone()
 	other.DropColumnName = s.DropColumnName.Clone()
+	other.AlterNotNull = s.AlterNotNull.Clone()
+	other.AddCheck = s.AddCheck.Clone()
+	other.DropConstraintName = s.DropConstraintName.Clone()
 	return &other
 }
 
@@ -1716,6 +1732,18 @@ func (s *AlterTableStatement) String() string {
 	if s.NewName != nil {
 		buf.WriteString(" RENAME TO ")
 		buf.WriteString(s.NewName.String())
+	} else if s.AlterNotNull != nil {
+		fmt.Fprintf(&buf, " ALTER COLUMN %s", s.ColumnName)
+		if s.Set.IsValid() {
+			buf.WriteString(" SET ")
+		} else {
+			buf.WriteString(" DROP ")
+		}
+		buf.WriteString(s.AlterNotNull.String())
+	} else if s.AddCheck != nil {
+		fmt.Fprintf(&buf, " ADD %s", s.AddCheck)
+	} else if s.DropConstraintName != nil {
+		fmt.Fprintf(&buf, " DROP CONSTRAINT %s", s.DropConstraintName)
 	} else if s.ColumnName != nil {
 		buf.WriteString(" RENAME COLUMN ")
 		buf.WriteString(s.ColumnName.String())
