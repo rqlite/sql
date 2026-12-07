@@ -1394,6 +1394,8 @@ func TestParser_ParseStatement(t *testing.T) {
 					}
 				})
 				t.Run("Deferrable", func(t *testing.T) {
+					AssertStatementStringer(t, ParseStatementOrFail(t, `CREATE TABLE child(x REFERENCES parent(id) NOT NULL)`),
+						`CREATE TABLE "child" ("x" REFERENCES "parent" ("id") NOT NULL)`)
 					stmt := ParseStatementOrFail(t, `CREATE TABLE tbl (col1 TEXT REFERENCES foo (col2) DEFERRABLE)`).(*sql.CreateTableStatement)
 					if diff := deepEqual(stmt.Columns[0].Constraints[0], &sql.ForeignKeyConstraint{
 						References:    pos(28),
@@ -2288,6 +2290,23 @@ func TestParser_ParseStatement(t *testing.T) {
 			},
 		})
 
+		t.Run("NullTestPrecedence", func(t *testing.T) {
+			for _, tt := range []struct {
+				query string
+				root  sql.Token
+			}{
+				{`SELECT 1 ISNULL + 2`, sql.PLUS},
+				{`SELECT 0 IS NOT NULL + 1`, sql.ISNOT},
+				{`SELECT 0 IS NULL + 1`, sql.IS},
+			} {
+				stmt := ParseStatementOrFail(t, tt.query).(*sql.SelectStatement)
+				if expr, ok := stmt.Columns[0].Expr.(*sql.BinaryExpr); !ok || expr.Op != tt.root {
+					t.Errorf("%s: expected root operator %s, got %#v", tt.query, tt.root, stmt.Columns[0].Expr)
+				}
+				AssertStatementStringer(t, stmt, tt.query)
+			}
+		})
+
 		AssertParseStatement(t, `SELECT 1 NOT NULL`, &sql.SelectStatement{
 			Select: pos(0),
 			Columns: []*sql.ResultColumn{
@@ -2517,6 +2536,19 @@ func TestParser_ParseStatement(t *testing.T) {
 				Not:        pos(18),
 				NotIndexed: pos(22),
 			},
+		})
+
+		t.Run("SubqueryStarts", func(t *testing.T) {
+			for _, query := range []string{
+				`SELECT (VALUES(7))`,
+				`SELECT (WITH q AS (VALUES(7)) SELECT * FROM q)`,
+				`SELECT 2 IN (VALUES(1),(2))`,
+				`SELECT 2 IN (WITH q AS (VALUES(2)) SELECT * FROM q)`,
+				`SELECT * FROM (WITH q AS (VALUES(7)) SELECT * FROM q)`,
+			} {
+				stmt := ParseStatementOrFail(t, query)
+				AssertStatementStringer(t, ParseStatementOrFail(t, stmt.String()), stmt.String())
+			}
 		})
 
 		AssertParseStatement(t, `SELECT * FROM (SELECT *) AS tbl`, &sql.SelectStatement{
@@ -4917,6 +4949,26 @@ func TestParser_ParseStatement(t *testing.T) {
 	})
 
 	t.Run("AlterTable", func(t *testing.T) {
+		for _, tt := range []struct{ input, want string }{
+			{`ALTER TABLE t ALTER COLUMN x SET NOT NULL ON CONFLICT FAIL`, `ALTER TABLE "t" ALTER COLUMN "x" SET NOT NULL ON CONFLICT FAIL`},
+			{`ALTER TABLE t ALTER x DROP NOT NULL`, `ALTER TABLE "t" ALTER COLUMN "x" DROP NOT NULL`},
+			{`ALTER TABLE t ADD CHECK(x > 0)`, `ALTER TABLE "t" ADD CHECK ("x" > 0)`},
+			{`ALTER TABLE t ADD CONSTRAINT ck CHECK(x > 0) ON CONFLICT FAIL`, `ALTER TABLE "t" ADD CONSTRAINT "ck" CHECK ("x" > 0) ON CONFLICT FAIL`},
+			{`ALTER TABLE t DROP CONSTRAINT ck`, `ALTER TABLE "t" DROP CONSTRAINT "ck"`},
+		} {
+			stmt := ParseStatementOrFail(t, tt.input)
+			AssertStatementStringer(t, sql.CloneStatement(stmt), tt.want)
+		}
+		assertWalkVisits(t, `ALTER TABLE t ADD CONSTRAINT ck CHECK(x > 0)`, "ck", "x")
+		for _, query := range []string{
+			`ALTER TABLE t ALTER x DROP NOT NULL ON CONFLICT FAIL`,
+			`ALTER TABLE t ADD CONSTRAINT ck UNIQUE(x)`,
+			`ALTER TABLE t DROP CONSTRAINT NULL`,
+		} {
+			if _, err := sql.NewParser(strings.NewReader(query)).ParseStatement(); err == nil {
+				t.Errorf("expected syntax error for %s", query)
+			}
+		}
 		AssertParseStatement(t, `ALTER TABLE tbl RENAME TO new_tbl`, &sql.AlterTableStatement{
 			Alter:    pos(0),
 			Table:    pos(6),
@@ -4986,7 +5038,7 @@ func TestParser_ParseStatement(t *testing.T) {
 
 		AssertParseStatementError(t, `ALTER`, `1:5: expected TABLE, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE`, `1:11: expected table name, found 'EOF'`)
-		AssertParseStatementError(t, `ALTER TABLE tbl`, `1:15: expected ADD, RENAME or DROP, found 'EOF'`)
+		AssertParseStatementError(t, `ALTER TABLE tbl`, `1:15: expected ADD, ALTER, RENAME or DROP, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME`, `1:22: expected COLUMN keyword or column name, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME TO`, `1:25: expected new table name, found 'EOF'`)
 		AssertParseStatementError(t, `ALTER TABLE tbl RENAME COLUMN`, `1:29: expected column name, found 'EOF'`)
@@ -5936,6 +5988,13 @@ func TestParser_ParseExpr(t *testing.T) {
 			},
 			Rparen: pos(23),
 		})
+		t.Run("AggregateOrderBy", func(t *testing.T) {
+			const query = `SELECT group_concat(x, ',' ORDER BY y DESC NULLS LAST, x) FILTER (WHERE x > 0) FROM t`
+			stmt := ParseStatementOrFail(t, query)
+			AssertStatementStringer(t, stmt, `SELECT group_concat("x", ',' ORDER BY "y" DESC NULLS LAST, "x") FILTER (WHERE "x" > 0) FROM "t"`)
+			assertWalkVisits(t, query, "y")
+		})
+
 		AssertParseExpr(t, `sum() filter (where true)`, &sql.Call{
 			Name:   &sql.Ident{NamePos: pos(0), Name: "sum"},
 			Lparen: pos(3),
@@ -6194,11 +6253,9 @@ func TestParser_ParseExpr(t *testing.T) {
 		AssertParseExprError(t, `sum(`, `1:4: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum(*`, `1:5: expected right paren, found 'EOF'`)
 		AssertParseExprError(t, `sum(foo foo`, `1:9: expected comma or right paren, found foo`)
-		AssertParseExprError(t, `sum() filter`, `1:12: expected left paren, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (`, `1:14: expected WHERE, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (where`, `1:19: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum() filter (where true`, `1:24: expected right paren, found 'EOF'`)
-		AssertParseExprError(t, `sum() over`, `1:10: expected left paren, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition`, `1:21: expected BY, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition by`, `1:24: expected expression, found 'EOF'`)
 		AssertParseExprError(t, `sum() over (partition by foo foo`, `1:30: expected right paren, found foo`)
@@ -6324,6 +6381,10 @@ func TestParser_ParseExpr(t *testing.T) {
 	})
 
 	t.Run("Raise", func(t *testing.T) {
+		const query = `CREATE TRIGGER tr BEFORE INSERT ON t BEGIN SELECT RAISE(FAIL, 'bad value: ' || new.x); END`
+		stmt := ParseStatementOrFail(t, query)
+		AssertStatementStringer(t, stmt, `CREATE TRIGGER "tr" BEFORE INSERT ON "t" BEGIN SELECT RAISE(FAIL, 'bad value: ' || "new"."x"); END`)
+		assertWalkVisits(t, query, "x")
 		AssertParseExpr(t, `RAISE(IGNORE)`, &sql.Raise{
 			Raise:  pos(0),
 			Lparen: pos(5),
@@ -6358,7 +6419,7 @@ func TestParser_ParseExpr(t *testing.T) {
 		AssertParseExprError(t, `RAISE(`, `1:6: expected IGNORE, ROLLBACK, ABORT, or FAIL, found 'EOF'`)
 		AssertParseExprError(t, `RAISE(IGNORE`, `1:12: expected right paren, found 'EOF'`)
 		AssertParseExprError(t, `RAISE(ROLLBACK`, `1:14: expected comma, found 'EOF'`)
-		AssertParseExprError(t, `RAISE(ROLLBACK,`, `1:15: expected error message, found 'EOF'`)
+		AssertParseExprError(t, `RAISE(ROLLBACK,`, `1:15: expected expression, found 'EOF'`)
 	})
 }
 
@@ -6753,6 +6814,13 @@ func TestParser_TypeNames(t *testing.T) {
 			t.Errorf("%s: cannot re-parse %q: %v", tt.s, stmt.String(), err)
 		}
 	}
+	for _, tt := range []struct{ input, want string }{
+		{`CREATE TABLE t(x 'PRIMARY KEY')`, `CREATE TABLE "t" ("x" "PRIMARY KEY")`},
+		{`CREATE TABLE t(x DECIMAL "NOT NULL")`, `CREATE TABLE "t" ("x" DECIMAL "NOT NULL")`},
+		{`SELECT CAST(1 AS "UNIQUE")`, `SELECT CAST(1 AS "UNIQUE")`},
+	} {
+		AssertStatementStringer(t, ParseStatementOrFail(t, tt.input), tt.want)
+	}
 	// GENERATED starts a constraint and is never part of a type name.
 	stmt := ParseStatementOrFail(t, `CREATE TABLE tbl (col1 INTEGER GENERATED ALWAYS AS (1), col2)`).(*sql.CreateTableStatement)
 	if got := stmt.Columns[0].Type.Name.Name; got != "INTEGER" {
@@ -6794,6 +6862,16 @@ func TestParser_RowidAndKeywordColumns(t *testing.T) {
 		`INSERT INTO t (rowid, x) VALUES (1, 2)`,
 		`UPDATE t SET rowid = 1`,
 		`SELECT t.rowid, t.key FROM t`,
+		`SELECT * FROM temp.sqlite_schema`,
+		`CREATE TABLE materialized (rowid INTEGER)`,
+		`UPDATE key SET x=1`,
+		`DELETE FROM key`,
+		`ANALYZE key`,
+		`REINDEX key`,
+		`SELECT 1 AS key, 2 rowid`,
+		`SELECT sum(x) filter FROM key window`,
+		`SELECT count(*) over`,
+		`SELECT sum(x) OVER key FROM key WINDOW key AS ()`,
 	} {
 		stmt, err := sql.NewParser(strings.NewReader(s)).ParseStatement()
 		if err != nil {

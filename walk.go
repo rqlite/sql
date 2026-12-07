@@ -200,6 +200,25 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		}
 
 	case *AlterTableStatement:
+		if ri, err := walkIdent(v, nn.DropConstraintName); err != nil {
+			return nil, err
+		} else {
+			nn.DropConstraintName = ri
+		}
+		if nn.AddCheck != nil {
+			rn, err := walk(v, nn.AddCheck)
+			if err != nil {
+				return nil, err
+			}
+			nn.AddCheck = rn.(*CheckConstraint)
+		}
+		if nn.AlterNotNull != nil {
+			rn, err := walk(v, nn.AlterNotNull)
+			if err != nil {
+				return nil, err
+			}
+			nn.AlterNotNull = rn.(*NotNullConstraint)
+		}
 		if ri, err := walkIdent(v, nn.DropColumnName); err != nil {
 			return nil, err
 		} else {
@@ -893,6 +912,13 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		} else {
 			nn.Args = exprs
 		}
+		for i, term := range nn.OrderingTerms {
+			rn, err := walk(v, term)
+			if err != nil {
+				return nil, err
+			}
+			nn.OrderingTerms[i] = rn.(*OrderingTerm)
+		}
 		if nn.Filter != nil {
 			if rn, err := walk(v, nn.Filter); err != nil {
 				return nil, err
@@ -961,13 +987,11 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		}
 
 	case *Raise:
-		if nn.Error != nil {
-			if rn, err := walk(v, nn.Error); err != nil {
-				return nil, err
-			} else {
-				nn.Error = rn.(*StringLit)
-			}
+		message, err := walkExpr(v, nn.ErrorMessage())
+		if err != nil {
+			return nil, err
 		}
+		nn.setErrorMessage(message)
 
 	case *Exists:
 		if nn.Select != nil {

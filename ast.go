@@ -1147,12 +1147,13 @@ func (c *ConflictClause) String() string {
 }
 
 type CheckConstraint struct {
-	Constraint Pos    // position of CONSTRAINT keyword
-	Name       *Ident // constraint name
-	Check      Pos    // position of UNIQUE keyword
-	Lparen     Pos    // position of left paren
-	Expr       Expr   // check expression
-	Rparen     Pos    // position of right paren
+	Constraint Pos             // position of CONSTRAINT keyword
+	Name       *Ident          // constraint name
+	Check      Pos             // position of CHECK keyword
+	Lparen     Pos             // position of left paren
+	Expr       Expr            // check expression
+	Rparen     Pos             // position of right paren
+	Conflict   *ConflictClause // optional ON CONFLICT clause
 }
 
 // Clone returns a deep copy of c.
@@ -1163,6 +1164,7 @@ func (c *CheckConstraint) Clone() *CheckConstraint {
 	other := *c
 	other.Name = c.Name.Clone()
 	other.Expr = CloneExpr(c.Expr)
+	other.Conflict = c.Conflict.Clone()
 	return &other
 }
 
@@ -1178,6 +1180,9 @@ func (c *CheckConstraint) String() string {
 	buf.WriteString("CHECK (")
 	buf.WriteString(c.Expr.String())
 	buf.WriteString(")")
+	if c.Conflict != nil {
+		fmt.Fprintf(&buf, " %s", c.Conflict)
+	}
 	return buf.String()
 }
 
@@ -1685,6 +1690,14 @@ type AlterTableStatement struct {
 	Drop           Pos    // position of DROP keyword
 	DropColumn     Pos    // position of COLUMN keyword after DROP
 	DropColumnName *Ident // column name to drop
+
+	AlterKeyword       Pos                // second ALTER keyword in ALTER [COLUMN]
+	AlterColumn        Pos                // optional COLUMN keyword after ALTER
+	Set                Pos                // SET in ALTER [COLUMN] ... SET NOT NULL
+	AlterNotNull       *NotNullConstraint // constraint to set or drop on ColumnName
+	AddCheck           *CheckConstraint   // table constraint to add
+	DropConstraint     Pos                // CONSTRAINT keyword after DROP
+	DropConstraintName *Ident             // constraint name to drop
 }
 
 // Clone returns a deep copy of s.
@@ -1700,6 +1713,9 @@ func (s *AlterTableStatement) Clone() *AlterTableStatement {
 	other.NewColumnName = s.NewColumnName.Clone()
 	other.ColumnDef = s.ColumnDef.Clone()
 	other.DropColumnName = s.DropColumnName.Clone()
+	other.AlterNotNull = s.AlterNotNull.Clone()
+	other.AddCheck = s.AddCheck.Clone()
+	other.DropConstraintName = s.DropConstraintName.Clone()
 	return &other
 }
 
@@ -1716,6 +1732,18 @@ func (s *AlterTableStatement) String() string {
 	if s.NewName != nil {
 		buf.WriteString(" RENAME TO ")
 		buf.WriteString(s.NewName.String())
+	} else if s.AlterNotNull != nil {
+		fmt.Fprintf(&buf, " ALTER COLUMN %s", s.ColumnName)
+		if s.Set.IsValid() {
+			buf.WriteString(" SET ")
+		} else {
+			buf.WriteString(" DROP ")
+		}
+		buf.WriteString(s.AlterNotNull.String())
+	} else if s.AddCheck != nil {
+		fmt.Fprintf(&buf, " ADD %s", s.AddCheck)
+	} else if s.DropConstraintName != nil {
+		fmt.Fprintf(&buf, " DROP CONSTRAINT %s", s.DropConstraintName)
 	} else if s.ColumnName != nil {
 		buf.WriteString(" RENAME COLUMN ")
 		buf.WriteString(s.ColumnName.String())
@@ -1812,12 +1840,16 @@ func (t *Type) Clone() *Type {
 
 // String returns the string representation of the type.
 func (t *Type) String() string {
-	if t.Precision != nil && t.Scale != nil {
-		return fmt.Sprintf("%s(%s,%s)", t.Name.Name, t.Precision.String(), t.Scale.String())
-	} else if t.Precision != nil {
-		return fmt.Sprintf("%s(%s)", t.Name.Name, t.Precision.String())
+	name := t.Name.Name
+	if t.Name.Quoted {
+		name = t.Name.String()
 	}
-	return t.Name.Name
+	if t.Precision != nil && t.Scale != nil {
+		return fmt.Sprintf("%s(%s,%s)", name, t.Precision.String(), t.Scale.String())
+	} else if t.Precision != nil {
+		return fmt.Sprintf("%s(%s)", name, t.Precision.String())
+	}
+	return name
 }
 
 type StringLit struct {
@@ -2228,15 +2260,35 @@ func (b *CaseBlock) String() string {
 }
 
 type Raise struct {
-	Raise    Pos        // position of RAISE keyword
-	Lparen   Pos        // position of left paren
-	Ignore   Pos        // position of IGNORE keyword
-	Rollback Pos        // position of ROLLBACK keyword
-	Abort    Pos        // position of ABORT keyword
-	Fail     Pos        // position of FAIL keyword
-	Comma    Pos        // position of comma
-	Error    *StringLit // error message
-	Rparen   Pos        // position of right paren
+	Raise     Pos        // position of RAISE keyword
+	Lparen    Pos        // position of left paren
+	Ignore    Pos        // position of IGNORE keyword
+	Rollback  Pos        // position of ROLLBACK keyword
+	Abort     Pos        // position of ABORT keyword
+	Fail      Pos        // position of FAIL keyword
+	Comma     Pos        // position of comma
+	Error     *StringLit // literal message, retained for existing callers
+	ErrorExpr Expr       // nonliteral message (SQLite 3.47+)
+	Rparen    Pos        // position of right paren
+}
+
+// ErrorMessage returns the message expression, or nil for RAISE(IGNORE).
+func (r *Raise) ErrorMessage() Expr {
+	if r.ErrorExpr != nil {
+		return r.ErrorExpr
+	}
+	if r.Error != nil {
+		return r.Error
+	}
+	return nil
+}
+
+func (r *Raise) setErrorMessage(message Expr) {
+	if literal, ok := message.(*StringLit); ok {
+		r.Error, r.ErrorExpr = literal, nil
+	} else {
+		r.Error, r.ErrorExpr = nil, message
+	}
 }
 
 // Clone returns a deep copy of r.
@@ -2246,6 +2298,7 @@ func (r *Raise) Clone() *Raise {
 	}
 	other := *r
 	other.Error = r.Error.Clone()
+	other.ErrorExpr = CloneExpr(r.ErrorExpr)
 	return &other
 }
 
@@ -2254,11 +2307,11 @@ func (r *Raise) String() string {
 	var buf bytes.Buffer
 	buf.WriteString("RAISE(")
 	if r.Rollback.IsValid() {
-		fmt.Fprintf(&buf, "ROLLBACK, %s", r.Error.String())
+		fmt.Fprintf(&buf, "ROLLBACK, %s", r.ErrorMessage().String())
 	} else if r.Abort.IsValid() {
-		fmt.Fprintf(&buf, "ABORT, %s", r.Error.String())
+		fmt.Fprintf(&buf, "ABORT, %s", r.ErrorMessage().String())
 	} else if r.Fail.IsValid() {
-		fmt.Fprintf(&buf, "FAIL, %s", r.Error.String())
+		fmt.Fprintf(&buf, "FAIL, %s", r.ErrorMessage().String())
 	} else {
 		buf.WriteString("IGNORE")
 	}
@@ -2314,7 +2367,7 @@ func (expr *Null) String() string {
 
 	buf.WriteString(expr.X.String())
 	if expr.Op == ISNULL {
-		buf.WriteString(" IS NULL")
+		buf.WriteString(" ISNULL")
 	} else {
 		buf.WriteString(" NOT NULL")
 	}
@@ -2419,17 +2472,20 @@ func (r *QualifiedRef) String() string {
 }
 
 type Call struct {
-	Schema   *Ident        // schema name (optional; only valid for a table-valued function in IN)
-	Dot      Pos           // position of DOT token (optional)
-	Name     *Ident        // function name
-	Lparen   Pos           // position of left paren
-	Star     Pos           // position of *
-	Distinct Pos           // position of DISTINCT keyword
-	All      Pos           // position of ALL keyword
-	Args     []Expr        // argument list
-	Rparen   Pos           // position of right paren
-	Filter   *FilterClause // filter clause
-	Over     *OverClause   // over clause
+	Schema        *Ident          // schema name (optional; only valid for a table-valued function in IN)
+	Dot           Pos             // position of DOT token (optional)
+	Name          *Ident          // function name
+	Lparen        Pos             // position of left paren
+	Star          Pos             // position of *
+	Distinct      Pos             // position of DISTINCT keyword
+	All           Pos             // position of ALL keyword
+	Args          []Expr          // argument list
+	Order         Pos             // position of aggregate ORDER keyword
+	OrderBy       Pos             // position of BY keyword
+	OrderingTerms []*OrderingTerm // aggregate input ordering
+	Rparen        Pos             // position of right paren
+	Filter        *FilterClause   // filter clause
+	Over          *OverClause     // over clause
 }
 
 // Clone returns a deep copy of c.
@@ -2441,6 +2497,7 @@ func (c *Call) Clone() *Call {
 	other.Schema = c.Schema.Clone()
 	other.Name = c.Name.Clone()
 	other.Args = cloneExprs(c.Args)
+	other.OrderingTerms = cloneOrderingTerms(c.OrderingTerms)
 	other.Filter = c.Filter.Clone()
 	other.Over = c.Over.Clone()
 	return &other
@@ -2478,6 +2535,18 @@ func (c *Call) String() string {
 				buf.WriteString(", ")
 			}
 			buf.WriteString(arg.String())
+		}
+		if len(c.OrderingTerms) > 0 {
+			if len(c.Args) > 0 || c.Distinct.IsValid() || c.All.IsValid() {
+				buf.WriteByte(' ')
+			}
+			buf.WriteString("ORDER BY ")
+			for i, term := range c.OrderingTerms {
+				if i > 0 {
+					buf.WriteString(", ")
+				}
+				buf.WriteString(term.String())
+			}
 		}
 	}
 	buf.WriteString(")")
@@ -3521,7 +3590,9 @@ func (s *DeleteStatement) String() string {
 	// Write LIMIT/OFFSET.
 	if s.LimitExpr != nil {
 		fmt.Fprintf(&buf, " LIMIT %s", s.LimitExpr.String())
-		if s.OffsetExpr != nil {
+		if s.OffsetComma.IsValid() && s.OffsetExpr != nil {
+			fmt.Fprintf(&buf, ", %s", s.OffsetExpr.String())
+		} else if s.OffsetExpr != nil {
 			fmt.Fprintf(&buf, " OFFSET %s", s.OffsetExpr.String())
 		}
 	}
@@ -3792,7 +3863,9 @@ func (s *SelectStatement) String() string {
 	// Write LIMIT/OFFSET.
 	if s.LimitExpr != nil {
 		fmt.Fprintf(&buf, " LIMIT %s", s.LimitExpr.String())
-		if s.OffsetExpr != nil {
+		if s.OffsetComma.IsValid() && s.OffsetExpr != nil {
+			fmt.Fprintf(&buf, ", %s", s.OffsetExpr.String())
+		} else if s.OffsetExpr != nil {
 			fmt.Fprintf(&buf, " OFFSET %s", s.OffsetExpr.String())
 		}
 	}

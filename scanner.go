@@ -7,8 +7,9 @@ import (
 )
 
 type Scanner struct {
-	r   io.RuneReader
-	buf bytes.Buffer
+	r          io.RuneReader
+	buf        bytes.Buffer
+	identQuote rune // opening delimiter of the most recently scanned quoted identifier
 
 	ch   rune
 	pos  Pos
@@ -145,6 +146,7 @@ func (s *Scanner) scanUnquotedIdent(pos Pos, prefix string) (Pos, Token, string)
 
 func (s *Scanner) scanQuotedIdent() (Pos, Token, string) {
 	quote, pos := s.read()
+	s.identQuote = quote
 	assert(quote == '"' || quote == '`')
 
 	// Only the opening delimiter terminates (or, when doubled, escapes) the
@@ -177,6 +179,7 @@ func (s *Scanner) scanQuotedIdent() (Pos, Token, string) {
 func (s *Scanner) scanBracketIdent() (Pos, Token, string) {
 	ch, pos := s.read()
 	assert(ch == '[')
+	s.identQuote = ch
 
 	s.buf.Reset()
 	for {
@@ -333,85 +336,73 @@ func (s *Scanner) scanBlob() (Pos, Token, string) {
 	}
 }
 
+// scanDigits reads digits and allows one underscore between adjacent digits.
+// haveDigit is true when the caller already consumed the first digit.
+func (s *Scanner) scanDigits(digit func(rune) bool, haveDigit bool) bool {
+	for {
+		ch := s.peek()
+		if ch == '_' {
+			s.read()
+			s.buf.WriteRune(ch)
+			if !haveDigit || !digit(s.peek()) {
+				return false
+			}
+		} else if digit(ch) {
+			s.read()
+			s.buf.WriteRune(ch)
+			haveDigit = true
+		} else {
+			return true
+		}
+	}
+}
+
 func (s *Scanner) scanNumber() (Pos, Token, string) {
-	assert(isDigit(s.peek()) || s.peek() == '.')
-	pos := s.pos
+	ch, pos := s.read()
+	s.buf.Reset()
+	s.buf.WriteRune(ch)
 	tok := INTEGER
 
-	s.buf.Reset()
-
-	if s.peek() == '0' {
-		s.buf.WriteRune('0')
+	if ch == '0' && (s.peek() == 'x' || s.peek() == 'X') {
 		s.read()
-		if s.peek() == 'x' || s.peek() == 'X' {
-			s.read()
-			s.buf.WriteRune('x')
-			for isHex(s.peek()) {
-				ch, _ := s.read()
-				s.buf.WriteRune(ch)
-			}
-			// A hex prefix with no digits is not a number.
-			if s.buf.Len() == 2 {
-				return pos, ILLEGAL, s.buf.String()
-			}
-			return pos, tok, s.buf.String()
-		}
-	}
-
-	// Read whole number if starting with a digit.
-	if isDigit(s.peek()) {
-		for isDigit(s.peek()) {
-			ch, _ := s.read()
-			s.buf.WriteRune(ch)
-		}
-	}
-
-	// Read decimal and successive digits.
-	if s.peek() == '.' {
-		tok = FLOAT
-
-		ch, _ := s.read()
-		s.buf.WriteRune(ch)
-
-		for isDigit(s.peek()) {
-			ch, _ := s.read()
-			s.buf.WriteRune(ch)
-		}
-	}
-
-	// If we just have a dot in the buffer with no digits by this point,
-	// this can't be a number, so we can stop and return DOT
-	if s.buf.String() == "." {
-		return pos, DOT, "."
-	}
-
-	// Read exponent with optional +/- sign.
-	if ch := s.peek(); ch == 'e' || ch == 'E' {
-		tok = FLOAT
-
-		ch, _ := s.read()
-		s.buf.WriteRune(ch)
-
-		if s.peek() == '+' || s.peek() == '-' {
-			ch, _ := s.read()
-			s.buf.WriteRune(ch)
-			if !isDigit(s.peek()) {
-				return pos, ILLEGAL, s.buf.String()
-			}
-			for isDigit(s.peek()) {
-				ch, _ := s.read()
-				s.buf.WriteRune(ch)
-			}
-		} else if isDigit(s.peek()) {
-			for isDigit(s.peek()) {
-				ch, _ := s.read()
-				s.buf.WriteRune(ch)
-			}
-		} else {
+		s.buf.WriteRune('x')
+		if !isHex(s.peek()) || !s.scanDigits(isHex, false) {
 			return pos, ILLEGAL, s.buf.String()
 		}
+		return pos, INTEGER, s.buf.String()
 	}
 
+	if ch == '.' {
+		if !isDigit(s.peek()) {
+			return pos, DOT, "."
+		}
+		tok = FLOAT
+	} else {
+		if !s.scanDigits(isDigit, true) {
+			return pos, ILLEGAL, s.buf.String()
+		}
+		if s.peek() == '.' {
+			s.read()
+			s.buf.WriteRune('.')
+			tok = FLOAT
+		}
+	}
+	if tok == FLOAT && !s.scanDigits(isDigit, false) {
+		return pos, ILLEGAL, s.buf.String()
+	}
+
+	if ch := s.peek(); ch == 'e' || ch == 'E' {
+		s.read()
+		s.buf.WriteRune(ch)
+		if sign := s.peek(); sign == '+' || sign == '-' {
+			s.read()
+			s.buf.WriteRune(sign)
+		}
+		if !isDigit(s.peek()) || !s.scanDigits(isDigit, false) {
+			return pos, ILLEGAL, s.buf.String()
+		}
+		tok = FLOAT
+	}
 	return pos, tok, s.buf.String()
 }
 

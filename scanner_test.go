@@ -117,6 +117,9 @@ func TestScanner_Scan(t *testing.T) {
 	t.Run("INTEGER", func(t *testing.T) {
 		AssertScan(t, `012`, sql.INTEGER, `012`)
 		AssertScan(t, `123`, sql.INTEGER, `123`)
+		AssertScan(t, `0_123`, sql.INTEGER, `0_123`)
+		AssertScan(t, `0xCA_FE`, sql.INTEGER, `0xCA_FE`)
+		AssertScan(t, `1__2`, sql.ILLEGAL, `1_`)
 		AssertScan(t, `0xe3`, sql.INTEGER, `0xe3`)
 		AssertScan(t, `0X1F`, sql.INTEGER, `0x1F`)
 		// A hex prefix must be followed by at least one hex digit.
@@ -126,6 +129,7 @@ func TestScanner_Scan(t *testing.T) {
 
 	t.Run("FLOAT", func(t *testing.T) {
 		AssertScan(t, `123.456`, sql.FLOAT, `123.456`)
+		AssertScan(t, `1_2.3_4e+5_6`, sql.FLOAT, `1_2.3_4e+5_6`)
 		AssertScan(t, `0.01`, sql.FLOAT, `0.01`)
 		AssertScan(t, `.1`, sql.FLOAT, `.1`)
 		AssertScan(t, `123e456`, sql.FLOAT, `123e456`)
