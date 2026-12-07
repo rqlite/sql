@@ -6753,6 +6753,13 @@ func TestParser_TypeNames(t *testing.T) {
 			t.Errorf("%s: cannot re-parse %q: %v", tt.s, stmt.String(), err)
 		}
 	}
+	for _, tt := range []struct{ input, want string }{
+		{`CREATE TABLE t(x 'PRIMARY KEY')`, `CREATE TABLE "t" ("x" "PRIMARY KEY")`},
+		{`CREATE TABLE t(x DECIMAL "NOT NULL")`, `CREATE TABLE "t" ("x" DECIMAL "NOT NULL")`},
+		{`SELECT CAST(1 AS "UNIQUE")`, `SELECT CAST(1 AS "UNIQUE")`},
+	} {
+		AssertStatementStringer(t, ParseStatementOrFail(t, tt.input), tt.want)
+	}
 	// GENERATED starts a constraint and is never part of a type name.
 	stmt := ParseStatementOrFail(t, `CREATE TABLE tbl (col1 INTEGER GENERATED ALWAYS AS (1), col2)`).(*sql.CreateTableStatement)
 	if got := stmt.Columns[0].Type.Name.Name; got != "INTEGER" {

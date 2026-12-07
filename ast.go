@@ -1812,12 +1812,16 @@ func (t *Type) Clone() *Type {
 
 // String returns the string representation of the type.
 func (t *Type) String() string {
-	if t.Precision != nil && t.Scale != nil {
-		return fmt.Sprintf("%s(%s,%s)", t.Name.Name, t.Precision.String(), t.Scale.String())
-	} else if t.Precision != nil {
-		return fmt.Sprintf("%s(%s)", t.Name.Name, t.Precision.String())
+	name := t.Name.Name
+	if t.Name.Quoted {
+		name = t.Name.String()
 	}
-	return t.Name.Name
+	if t.Precision != nil && t.Scale != nil {
+		return fmt.Sprintf("%s(%s,%s)", name, t.Precision.String(), t.Scale.String())
+	} else if t.Precision != nil {
+		return fmt.Sprintf("%s(%s)", name, t.Precision.String())
+	}
+	return name
 }
 
 type StringLit struct {

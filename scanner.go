@@ -7,8 +7,9 @@ import (
 )
 
 type Scanner struct {
-	r   io.RuneReader
-	buf bytes.Buffer
+	r          io.RuneReader
+	buf        bytes.Buffer
+	identQuote rune // opening delimiter of the most recently scanned quoted identifier
 
 	ch   rune
 	pos  Pos
@@ -145,6 +146,7 @@ func (s *Scanner) scanUnquotedIdent(pos Pos, prefix string) (Pos, Token, string)
 
 func (s *Scanner) scanQuotedIdent() (Pos, Token, string) {
 	quote, pos := s.read()
+	s.identQuote = quote
 	assert(quote == '"' || quote == '`')
 
 	// Only the opening delimiter terminates (or, when doubled, escapes) the
@@ -177,6 +179,7 @@ func (s *Scanner) scanQuotedIdent() (Pos, Token, string) {
 func (s *Scanner) scanBracketIdent() (Pos, Token, string) {
 	ch, pos := s.read()
 	assert(ch == '[')
+	s.identQuote = ch
 
 	s.buf.Reset()
 	for {

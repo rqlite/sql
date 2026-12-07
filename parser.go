@@ -1627,21 +1627,31 @@ func (p *Parser) parseIdent(desc string) (*Ident, error) {
 
 func (p *Parser) parseType() (_ *Type, err error) {
 	var typ Type
-	for {
-		if !isTypeNameToken(p.peek()) {
-			break
-		}
-		var typeName *Ident
-		if p.peek() == STRING {
-			pos, _, lit := p.scan()
-			typeName = &Ident{Name: lit, NamePos: pos}
-		} else if typeName, err = p.parseIdent("type name"); err != nil {
-			return &typ, err
-		}
+	var words strings.Builder
+	for isTypeNameToken(p.peek()) {
+		pos, tok, lit := p.scan()
+		quoted := tok == QIDENT || tok == BIDENT || tok == STRING
 		if typ.Name == nil {
-			typ.Name = typeName
+			typ.Name = &Ident{NamePos: pos, Name: lit, Quoted: quoted}
 		} else {
-			typ.Name.Name += " " + typeName.Name
+			words.WriteByte(' ')
+		}
+
+		// SQLite keeps the token spellings in a multi-word declaration.
+		if !quoted {
+			words.WriteString(lit)
+		} else if tok == QIDENT && p.s.identQuote == '[' {
+			words.WriteString("[" + lit + "]")
+		} else {
+			quote := string(p.s.identQuote)
+			if tok == STRING {
+				quote = "'"
+			}
+			words.WriteString(quote + strings.ReplaceAll(lit, quote, quote+quote) + quote)
+		}
+		if pos != typ.Name.NamePos {
+			typ.Name.Name = words.String()
+			typ.Name.Quoted = false
 		}
 	}
 
