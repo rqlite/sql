@@ -968,13 +968,11 @@ func walk(v Visitor, n Node) (retNode Node, err error) {
 		}
 
 	case *Raise:
-		if nn.Error != nil {
-			if rn, err := walk(v, nn.Error); err != nil {
-				return nil, err
-			} else {
-				nn.Error = rn.(*StringLit)
-			}
+		message, err := walkExpr(v, nn.ErrorMessage())
+		if err != nil {
+			return nil, err
 		}
+		nn.setErrorMessage(message)
 
 	case *Exists:
 		if nn.Select != nil {

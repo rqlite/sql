@@ -3713,11 +3713,11 @@ func (p *Parser) parseRaise() (_ *Raise, err error) {
 		}
 		expr.Comma, _, _ = p.scan()
 
-		if p.peek() != STRING {
-			return &expr, p.errorExpected(p.pos, p.tok, "error message")
+		message, err := p.ParseExpr()
+		if err != nil {
+			return &expr, err
 		}
-		pos, _, lit := p.scan()
-		expr.Error = &StringLit{ValuePos: pos, Value: lit}
+		expr.setErrorMessage(message)
 	}
 
 	if p.peek() != RP {

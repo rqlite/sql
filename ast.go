@@ -2232,15 +2232,35 @@ func (b *CaseBlock) String() string {
 }
 
 type Raise struct {
-	Raise    Pos        // position of RAISE keyword
-	Lparen   Pos        // position of left paren
-	Ignore   Pos        // position of IGNORE keyword
-	Rollback Pos        // position of ROLLBACK keyword
-	Abort    Pos        // position of ABORT keyword
-	Fail     Pos        // position of FAIL keyword
-	Comma    Pos        // position of comma
-	Error    *StringLit // error message
-	Rparen   Pos        // position of right paren
+	Raise     Pos        // position of RAISE keyword
+	Lparen    Pos        // position of left paren
+	Ignore    Pos        // position of IGNORE keyword
+	Rollback  Pos        // position of ROLLBACK keyword
+	Abort     Pos        // position of ABORT keyword
+	Fail      Pos        // position of FAIL keyword
+	Comma     Pos        // position of comma
+	Error     *StringLit // literal message, retained for existing callers
+	ErrorExpr Expr       // nonliteral message (SQLite 3.47+)
+	Rparen    Pos        // position of right paren
+}
+
+// ErrorMessage returns the message expression, or nil for RAISE(IGNORE).
+func (r *Raise) ErrorMessage() Expr {
+	if r.ErrorExpr != nil {
+		return r.ErrorExpr
+	}
+	if r.Error != nil {
+		return r.Error
+	}
+	return nil
+}
+
+func (r *Raise) setErrorMessage(message Expr) {
+	if literal, ok := message.(*StringLit); ok {
+		r.Error, r.ErrorExpr = literal, nil
+	} else {
+		r.Error, r.ErrorExpr = nil, message
+	}
 }
 
 // Clone returns a deep copy of r.
@@ -2250,6 +2270,7 @@ func (r *Raise) Clone() *Raise {
 	}
 	other := *r
 	other.Error = r.Error.Clone()
+	other.ErrorExpr = CloneExpr(r.ErrorExpr)
 	return &other
 }
 
@@ -2258,11 +2279,11 @@ func (r *Raise) String() string {
 	var buf bytes.Buffer
 	buf.WriteString("RAISE(")
 	if r.Rollback.IsValid() {
-		fmt.Fprintf(&buf, "ROLLBACK, %s", r.Error.String())
+		fmt.Fprintf(&buf, "ROLLBACK, %s", r.ErrorMessage().String())
 	} else if r.Abort.IsValid() {
-		fmt.Fprintf(&buf, "ABORT, %s", r.Error.String())
+		fmt.Fprintf(&buf, "ABORT, %s", r.ErrorMessage().String())
 	} else if r.Fail.IsValid() {
-		fmt.Fprintf(&buf, "FAIL, %s", r.Error.String())
+		fmt.Fprintf(&buf, "FAIL, %s", r.ErrorMessage().String())
 	} else {
 		buf.WriteString("IGNORE")
 	}

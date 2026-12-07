@@ -6361,6 +6361,10 @@ func TestParser_ParseExpr(t *testing.T) {
 	})
 
 	t.Run("Raise", func(t *testing.T) {
+		const query = `CREATE TRIGGER tr BEFORE INSERT ON t BEGIN SELECT RAISE(FAIL, 'bad value: ' || new.x); END`
+		stmt := ParseStatementOrFail(t, query)
+		AssertStatementStringer(t, stmt, `CREATE TRIGGER "tr" BEFORE INSERT ON "t" BEGIN SELECT RAISE(FAIL, 'bad value: ' || "new"."x"); END`)
+		assertWalkVisits(t, query, "x")
 		AssertParseExpr(t, `RAISE(IGNORE)`, &sql.Raise{
 			Raise:  pos(0),
 			Lparen: pos(5),
@@ -6395,7 +6399,7 @@ func TestParser_ParseExpr(t *testing.T) {
 		AssertParseExprError(t, `RAISE(`, `1:6: expected IGNORE, ROLLBACK, ABORT, or FAIL, found 'EOF'`)
 		AssertParseExprError(t, `RAISE(IGNORE`, `1:12: expected right paren, found 'EOF'`)
 		AssertParseExprError(t, `RAISE(ROLLBACK`, `1:14: expected comma, found 'EOF'`)
-		AssertParseExprError(t, `RAISE(ROLLBACK,`, `1:15: expected error message, found 'EOF'`)
+		AssertParseExprError(t, `RAISE(ROLLBACK,`, `1:15: expected expression, found 'EOF'`)
 	})
 }
 
