@@ -3521,7 +3521,9 @@ func (s *DeleteStatement) String() string {
 	// Write LIMIT/OFFSET.
 	if s.LimitExpr != nil {
 		fmt.Fprintf(&buf, " LIMIT %s", s.LimitExpr.String())
-		if s.OffsetExpr != nil {
+		if s.OffsetComma.IsValid() && s.OffsetExpr != nil {
+			fmt.Fprintf(&buf, ", %s", s.OffsetExpr.String())
+		} else if s.OffsetExpr != nil {
 			fmt.Fprintf(&buf, " OFFSET %s", s.OffsetExpr.String())
 		}
 	}
@@ -3792,7 +3794,9 @@ func (s *SelectStatement) String() string {
 	// Write LIMIT/OFFSET.
 	if s.LimitExpr != nil {
 		fmt.Fprintf(&buf, " LIMIT %s", s.LimitExpr.String())
-		if s.OffsetExpr != nil {
+		if s.OffsetComma.IsValid() && s.OffsetExpr != nil {
+			fmt.Fprintf(&buf, ", %s", s.OffsetExpr.String())
+		} else if s.OffsetExpr != nil {
 			fmt.Fprintf(&buf, " OFFSET %s", s.OffsetExpr.String())
 		}
 	}

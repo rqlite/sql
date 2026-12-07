@@ -435,16 +435,25 @@ func TestDeleteStatement_String(t *testing.T) {
 		Table: &sql.QualifiedTableName{Name: &sql.Ident{Name: "tbl"}, NotIndexed: pos(0)},
 	}, `DELETE FROM "tbl" NOT INDEXED`)
 
-	AssertStatementStringer(t, &sql.DeleteStatement{
-		Table:     &sql.QualifiedTableName{Name: &sql.Ident{Name: "tbl"}},
-		WhereExpr: &sql.BoolLit{Value: true},
-		OrderingTerms: []*sql.OrderingTerm{
-			{X: &sql.Ident{Name: "x"}},
-			{X: &sql.Ident{Name: "y"}},
-		},
-		LimitExpr:  &sql.NumberLit{Value: "10"},
-		OffsetExpr: &sql.NumberLit{Value: "5"},
-	}, `DELETE FROM "tbl" WHERE TRUE ORDER BY "x", "y" LIMIT 10 OFFSET 5`)
+	for _, tt := range []struct {
+		comma sql.Pos
+		want  string
+	}{
+		{sql.Pos{}, `DELETE FROM "tbl" WHERE TRUE ORDER BY "x", "y" LIMIT 10 OFFSET 5`},
+		{pos(0), `DELETE FROM "tbl" WHERE TRUE ORDER BY "x", "y" LIMIT 10, 5`},
+	} {
+		AssertStatementStringer(t, &sql.DeleteStatement{
+			Table:     &sql.QualifiedTableName{Name: &sql.Ident{Name: "tbl"}},
+			WhereExpr: &sql.BoolLit{Value: true},
+			OrderingTerms: []*sql.OrderingTerm{
+				{X: &sql.Ident{Name: "x"}},
+				{X: &sql.Ident{Name: "y"}},
+			},
+			LimitExpr:   &sql.NumberLit{Value: "10"},
+			OffsetExpr:  &sql.NumberLit{Value: "5"},
+			OffsetComma: tt.comma,
+		}, tt.want)
+	}
 
 	AssertStatementStringer(t, &sql.DeleteStatement{
 		WithClause: &sql.WithClause{
@@ -842,11 +851,20 @@ func TestSelectStatement_String(t *testing.T) {
 		},
 	}, `SELECT * ORDER BY "x", "y"`)
 
-	AssertStatementStringer(t, &sql.SelectStatement{
-		Columns:    []*sql.ResultColumn{{Star: pos(0)}},
-		LimitExpr:  &sql.NumberLit{Value: "1"},
-		OffsetExpr: &sql.NumberLit{Value: "2"},
-	}, `SELECT * LIMIT 1 OFFSET 2`)
+	for _, tt := range []struct {
+		comma sql.Pos
+		want  string
+	}{
+		{sql.Pos{}, `SELECT 1 LIMIT 1 OFFSET 2`},
+		{pos(0), `SELECT 1 LIMIT 1, 2`},
+	} {
+		AssertStatementStringer(t, &sql.SelectStatement{
+			Columns:     []*sql.ResultColumn{{Expr: &sql.NumberLit{Value: "1"}}},
+			LimitExpr:   &sql.NumberLit{Value: "1"},
+			OffsetExpr:  &sql.NumberLit{Value: "2"},
+			OffsetComma: tt.comma,
+		}, tt.want)
+	}
 
 	AssertStatementStringer(t, &sql.SelectStatement{
 		Columns: []*sql.ResultColumn{{Star: pos(0)}},
